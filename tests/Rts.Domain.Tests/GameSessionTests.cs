@@ -238,6 +238,27 @@ public class GameSessionTests
     }
 
     [Fact]
+    public void Тик_при_одной_стартовавшей_паре_проходит_а_после_второй_тикают_обе()
+    {
+        var session = NewSession();
+
+        session.SetFleet(P1, Ships("a", "scout", 1));
+        session.ConfirmFleet(P1);
+        session.SetFleet(P3, Ships("b", "scout", 1));
+        Assert.NotNull(session.ConfirmFleet(P3));
+
+        session.Tick(TimeSpan.FromSeconds(1));
+
+        session.SetFleet(P2, Ships("a2", "scout", 1));
+        session.ConfirmFleet(P2);
+        session.SetFleet(P4, Ships("b2", "scout", 1));
+        Assert.NotNull(session.ConfirmFleet(P4));
+
+        session.Tick(TimeSpan.FromSeconds(1));
+        Assert.Equal(4, session.GetState().Ships.Count);
+    }
+
+    [Fact]
     public void Сессия_делит_четырёх_участников_пополам_по_порядку_и_сводит_лэйны_крест_накрест()
     {
         var session = NewSession();
@@ -266,6 +287,29 @@ public class GameSessionTests
         Assert.False(state.BattleStarted);
         Assert.Equal(SessionOutcome.None, session.Outcome);
         Assert.False(session.IsOver);
+    }
+
+    [Fact]
+    public void Тик_сессии_применяет_урон_к_состоянию_боя()
+    {
+        var session = NewSession();
+        foreach (var player in new[] { P1, P2, P3, P4 })
+        {
+            session.SetFleet(player, [Ship($"{player.Value}-s", "scout")]);
+        }
+
+        foreach (var player in new[] { P1, P2, P3, P4 }) session.ConfirmFleet(player);
+        foreach (var player in new[] { P1, P2, P3, P4 })
+        {
+            session.SetPath(
+                player, new ShipId($"{player.Value}-s"),
+                [new Waypoint(Cfg.BasePoints[BaseId.Central])]);
+        }
+
+        var initialHull = ShipState(session.GetState(), P1).Hull;
+        TickUntil(session, () => ShipState(session.GetState(), P1).Hull < initialHull, 40);
+
+        Assert.True(ShipState(session.GetState(), P1).Hull < initialHull);
     }
 
     [Fact]

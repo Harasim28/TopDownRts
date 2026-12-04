@@ -11,7 +11,7 @@
 
 ```bash
 cd ~/Study/rts
-dotnet test          # прогон всех тестов (сейчас 130: 21 Auth + 109 Domain, все зелёные)
+dotnet test          # прогон всех тестов (сейчас 139: 21 Auth + 118 Domain, все зелёные)
 dotnet build         # просто сборка
 ```
 
