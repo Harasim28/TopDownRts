@@ -35,6 +35,13 @@ public class ConcedeTests
         return GameSessionService.StartFromRoom(rooms, room, HostRuleSet.Default(), ratingPolicy: ratingPolicy);
     }
 
+    /// <summary>Сессия с внешним (подготовленным точкой сборки) репозиторием рейтинга.</summary>
+    private static GameSessionService NewSession(IPolicyRatingRepository policyRatings)
+    {
+        var (rooms, room) = BuildRoom();
+        return GameSessionService.StartFromRoom(rooms, room, HostRuleSet.Default(), policyRatings: policyRatings);
+    }
+
     /// <summary>Зеркальные флоты крест-накрест: тяжёлые побеждают scout-ов → лэйны 1:1 → ничья. Все едут в центр.</summary>
     private static void SetupMirrorFleets(GameSessionService session)
     {
@@ -148,6 +155,32 @@ public class ConcedeTests
         Assert.Equal(20, session.Ratings.GetOrCreate(P4).Points);
         Assert.Equal(1, session.Ratings.GetOrCreate(P1).Losses); // счётчик поражения по политике
         Assert.Equal(1, session.Ratings.GetOrCreate(P3).Wins);
+    }
+
+    [Fact]
+    public void Внешний_репозиторий_разделяется_двумя_сессиями_и_накапливает_результаты()
+    {
+        // одна точка сборки — один общий репозиторий на обе сессии (время жизни решает сборка):
+        // старт 1000, дефолтное Эло (K новичка 40); формула и хранилище независимы —
+        // в IPolicyRatingRepository можно подставить другую IRatingPolicy, не меняя хранения
+        var shared = new EloRatingRepository(new EloPolicy(new EloConfig { StartRating = 1000 }));
+
+        var first = NewSession(shared);
+        SetupMirrorFleets(first);
+        first.Concede(P3); // капитан B сдается → победа A: рейтинги равны, E = 0.5, K = 40 → A +20 (1020), B −20
+
+        var second = NewSession(shared); // те же игроки, НОВЫЙ общий репозиторий не создаётся
+        SetupMirrorFleets(second);
+        second.Concede(P3); // снова победа A: средний противника 980 → E ≈ 0.557 → K = 40 → A +18
+
+        // накоплено в общем хранилище: 1020 + 18 = 1038 и 2 победы у игрока A
+        var a = shared.GetOrCreate(P1);
+        Assert.Equal(1038, a.Points);
+        Assert.Equal(2, a.Wins);
+
+        // сессии используют именно внешний репозиторий, приватного хранилища не создали
+        Assert.Same(shared, first.Ratings);
+        Assert.Same(shared, second.Ratings);
     }
 
     // ---- 2. Ничья: с Эло-политикой пишется (S = 0.5), плоская — как раньше, не пишется ----

@@ -201,6 +201,19 @@ public class EloTests
     }
 
     [Fact]
+    public void Репозиторий_RecordOutcome_сопоставляет_профили_по_игроку_а_не_по_порядку()
+    {
+        var repo = new EloRatingRepository(new ReverseOrderPolicy());
+
+        var (winner, loser) = repo.RecordOutcome(new BattleOutcome(P1, P2));
+
+        Assert.Equal(P1, winner.Player);
+        Assert.Equal(P2, loser.Player);
+        Assert.Equal(20, winner.Points);
+        Assert.Equal(-20, loser.Points);
+    }
+
+    [Fact]
     public void Репозиторий_политики_трактует_дуэль_RecordOutcome_как_1v1_Эло()
     {
         var repo = new EloRatingRepository(new EloPolicy());
@@ -319,4 +332,15 @@ public class EloTests
         new([a], [b], winner);
 
     private static RatingGameResult Game2v2(RatingGameWinner winner) => new([P1, P2], [P3, P4], winner);
+
+    private sealed class ReverseOrderPolicy : IRatingPolicy
+    {
+        private readonly EloPolicy _inner = new();
+
+        public int StartRating => _inner.StartRating;
+
+        public IReadOnlyList<PlayerRating> Apply(
+            RatingGameResult result, IReadOnlyDictionary<PlayerId, PlayerRating> ratings) =>
+            _inner.Apply(result, ratings).Reverse().ToArray();
+    }
 }

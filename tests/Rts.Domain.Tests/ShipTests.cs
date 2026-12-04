@@ -169,6 +169,24 @@ public class ShipTests
     }
 
     [Fact]
+    public void Изменение_исходного_списка_после_SetFleet_не_меняет_флот()
+    {
+        var config = Balance with { PurchaseCapPoints = 5 };
+        var fleets = TestDomain.Factory.CreateFleetRegistry(config);
+        var matchId = new MatchId("m1");
+        var player = new PlayerId("a");
+        var ships = new List<ShipUnit> { Ship("light0", "light") };
+
+        fleets.SetFleet(matchId, player, ships);
+        fleets.ConfirmFleet(matchId, player);
+        ships.Add(Ship("light1", "light"));
+
+        var fleet = fleets.TryGetFleet(matchId, player)!;
+        Assert.Single(fleet.Ships);
+        Assert.True(fleets.IsConfirmed(matchId, player));
+    }
+
+    [Fact]
     public void Капа_берётся_из_конфига_а_не_из_кода()
     {
         var config = Balance with { PurchaseCapPoints = 20 }; // компактная капа для сценария

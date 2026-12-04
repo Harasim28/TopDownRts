@@ -162,10 +162,11 @@ public class ClassRolesTests
         return (rooms, created.Room.Id);
     }
 
-    private static GameSessionService NewSession(ClassRolesService? classRoles)
+    private static GameSessionService NewSession(ClassRolesService? classRoles, IFleetMovementService? movementService = null)
     {
         var (rooms, room) = BuildRoom();
-        return GameSessionService.StartFromRoom(rooms, room, HostRuleSet.Default(), classRoles: classRoles);
+        return GameSessionService.StartFromRoom(
+            rooms, room, HostRuleSet.Default(), classRoles: classRoles, movementService: movementService);
     }
 
     private static int HullOf(GameSessionService session, PlayerId player) =>
@@ -240,11 +241,54 @@ public class ClassRolesTests
         Assert.Equal(100, refueled.Later);         // не превышает бак (при переливе было бы 104)
     }
 
+    [Fact]
+    public void Внешняя_реализация_движения_дозаправляет_через_контракт_форсаж_жжёт_снабженец_пополняет()
+    {
+        // точка сборки подключает альтернативную реализацию движения (декоратор): общее состояние
+        // кораблей — внутри одного сервиса, игровой цикл сессии НЕ переписан
+        var recording = new RefuelRecordingMovement(MovementConfig.Default());
+        var (afterFirstTick, later) = RunSupplyRefuel(NewSession(new ClassRolesService(), recording));
+
+        // тот же сценарий, что и со штатной реализацией: тик 1 — форсаж −10 + аура +5 → 95;
+        // к тику 9 бак полон ровно 100 (зажим по FuelCapacity) — перелива нет
+        Assert.Equal(95, afterFirstTick);
+        Assert.Equal(100, later);
+
+        // дозаправка снабженца видна в альтернативной реализации — через контракт AddFuel
+        Assert.NotEmpty(recording.RefuelAmounts);
+        Assert.All(recording.RefuelAmounts, amount => Assert.True(amount > 0));
+    }
+
     private static void TickSeconds(GameSessionService session, int ticks)
     {
         for (var i = 0; i < ticks; i++)
         {
             session.Tick(TimeSpan.FromSeconds(1));
+        }
+    }
+
+    /// <summary>
+    /// Альтернативная реализация IFleetMovementService — декоратор над штатной: фиксирует вызовы
+    /// AddFuel, чтобы доказать, что сессия дозаправляет через контракт, а не через конкретный класс.
+    /// </summary>
+    private sealed class RefuelRecordingMovement : IFleetMovementService
+    {
+        private readonly FleetMovementService _inner;
+        public List<double> RefuelAmounts { get; } = [];
+
+        public RefuelRecordingMovement(MovementConfig config) => _inner = new FleetMovementService(config);
+
+        public void RegisterShip(MoveKey key, string shipClass, ShipPosition at) => _inner.RegisterShip(key, shipClass, at);
+        public void SetPath(MoveKey key, IReadOnlyList<Waypoint> path) => _inner.SetPath(key, path);
+        public void Tick(TimeSpan span) => _inner.Tick(span);
+        public ShipPosition PositionOf(MoveKey key) => _inner.PositionOf(key);
+        public double FuelOf(MoveKey key) => _inner.FuelOf(key);
+        public bool IsMoving(MoveKey key) => _inner.IsMoving(key);
+
+        public void AddFuel(MoveKey key, double amount)
+        {
+            RefuelAmounts.Add(amount); // видим дозаправку снабженца
+            _inner.AddFuel(key, amount); // зажим по FuelCapacity остаётся внутри штаной реализации
         }
     }
 }

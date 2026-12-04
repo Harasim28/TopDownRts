@@ -117,6 +117,145 @@ public class DamageFalloffTests
         Assert.Equal(45, faded);
     }
 
+    // ---- Волна 3.1: настройкой боя владеет точка сборки, а не сессия ----
+
+    private static ShipUnit Ship(string id, string shipClass) => new(new ShipId(id), shipClass, 50, 20);
+
+    /// <summary>Модификатор урона выстрела с фиксированным коэффициентом (эмуляция внешней политики).</summary>
+    private sealed class FixedMultiplier : IShotDamageModifier
+    {
+        private readonly double _factor;
+
+        public FixedMultiplier(double factor) => _factor = factor;
+
+        public double ShotMultiplierOf(PlayerId attacker, ShipUnit attackerShip, PlayerId target, ShipUnit targetShip) => _factor;
+    }
+
+    /// <summary>Бой с уже установленным внешним модификатором ×0.5 — так его настраивал бы внешний слой.</summary>
+    private sealed class HalfDamageCombat : ICombatService, ICombatShotTuning
+    {
+        private readonly CombatService _inner;
+        private readonly IShotDamageModifier _own = new FixedMultiplier(0.5);
+
+        public HalfDamageCombat(BalanceConfig config)
+        {
+            _inner = new CombatService(config);
+            _inner.SetShotModifier(_own);
+        }
+
+        public void SetShotModifier(IShotDamageModifier? modifier) => _inner.SetShotModifier(modifier);
+
+        /// <summary>Модификатор точки сборки ложится ПОВЕРХ собственного ×0.5, а не затирает его.</summary>
+        public void ApplyOwnAnd(IShotDamageModifier? modifier) =>
+            _inner.SetShotModifier(modifier is null ? _own : new AggregateShotModifier([_own, modifier]));
+
+        public Battle Start(MatchId match, Fleet teamA, Fleet teamB) => _inner.Start(match, teamA, teamB);
+
+        public BattleTickResult Tick(Battle battle) => _inner.Tick(battle);
+    }
+
+    /// <summary>Точка сборки с внешним модификатором; остальные сервисы — дефолтные.</summary>
+    private sealed class DecoratedCombatFactory : IDomainFactory
+    {
+        public ICombatService CreateCombat(BalanceConfig config) => TestDomain.Factory.CreateCombat(config);
+
+        public ICombatService CreateCombat(BalanceConfig config, IShotDamageModifier? shotModifier)
+        {
+            var combat = new HalfDamageCombat(config);
+            combat.ApplyOwnAnd(shotModifier);
+            return combat;
+        }
+
+        public IMatchmakingService CreateLobby(BalanceConfig config) => TestDomain.Factory.CreateLobby(config);
+
+        public IFleetRegistry CreateFleetRegistry() => TestDomain.Factory.CreateFleetRegistry();
+
+        public IFleetRegistry CreateFleetRegistry(BalanceConfig config) => TestDomain.Factory.CreateFleetRegistry(config);
+
+        public IRatingRepository CreateRating(BalanceConfig config) => TestDomain.Factory.CreateRating(config);
+
+        public IMatchOrchestrator CreateOrchestrator(IMatchmakingService lobby, IFleetRegistry fleets, ICombatService combat) =>
+            TestDomain.Factory.CreateOrchestrator(lobby, fleets, combat);
+    }
+
+    /// <summary>Точка сборки, не умеющая применять модификатор: обязана падать на сборке, а не терять опцию молча.</summary>
+    private sealed class NoTuningFactory : IDomainFactory
+    {
+        public ICombatService CreateCombat(BalanceConfig config) => TestDomain.Factory.CreateCombat(config);
+
+        public ICombatService CreateCombat(BalanceConfig config, IShotDamageModifier? shotModifier) =>
+            throw new NotSupportedException("сервис боя не поддерживает настройку выстрела");
+
+        public IMatchmakingService CreateLobby(BalanceConfig config) => TestDomain.Factory.CreateLobby(config);
+
+        public IFleetRegistry CreateFleetRegistry() => TestDomain.Factory.CreateFleetRegistry();
+
+        public IFleetRegistry CreateFleetRegistry(BalanceConfig config) => TestDomain.Factory.CreateFleetRegistry(config);
+
+        public IRatingRepository CreateRating(BalanceConfig config) => TestDomain.Factory.CreateRating(config);
+
+        public IMatchOrchestrator CreateOrchestrator(IMatchmakingService lobby, IFleetRegistry fleets, ICombatService combat) =>
+            TestDomain.Factory.CreateOrchestrator(lobby, fleets, combat);
+    }
+
+    private static GameSessionService NewSessionWith(
+        IDomainFactory factory,
+        DamageFalloffConfig? falloff = null,
+        IClassRolesPolicy? classRoles = null)
+    {
+        var (rooms, room) = BuildRoom();
+        return GameSessionService.StartFromRoom(rooms, room, HostRuleSet.Default(),
+            factory: factory, classRoles: classRoles, damageFalloff: falloff);
+    }
+
+    [Fact]
+    public void Внешний_модификатор_декоратора_не_затирается_при_пустом_наборе_встроенных_эффектов()
+    {
+        // встроенных эффектов нет (ни спада, ни спец-ролей) → сессия передаёт в точку сборки null,
+        // и раньше это обнуляло внешний модификатор через SetShotModifier(null): корпус 20 вместо 45
+        var decorated = RunParkedVolley(NewSessionWith(new DecoratedCombatFactory()));
+        var plain = RunParkedVolley(NewSession(null));
+
+        Assert.Equal(20, plain); // базовая линия: без модификаторов
+        Assert.Equal(45, decorated); // внешний ×0.5 цел: 5 в тик, щит гасит 5, пятый тик уходит в корпус
+    }
+
+    [Fact]
+    public void Сборка_сессии_падает_если_точка_сборки_не_умеет_применять_модификатор()
+    {
+        var (rooms, room) = BuildRoom();
+
+        // раньше спад молча игнорировался (тихая потеря настроенной опции), теперь — fail-fast на сборке
+        var error = Assert.Throws<NotSupportedException>(() =>
+            GameSessionService.StartFromRoom(rooms, room, HostRuleSet.Default(),
+                factory: new NoTuningFactory(), damageFalloff: new DamageFalloffConfig()));
+
+        Assert.Contains("настройку выстрела", error.Message);
+    }
+
+    [Fact]
+    public void Спад_и_уклонение_scout_вместе_перемножаются()
+    {
+        var session = NewSessionWith(TestDomain.Factory, new DamageFalloffConfig(), new ClassRolesService());
+        session.SetFleet(new PlayerId("p1"), [Ship("a")]);
+        session.SetFleet(new PlayerId("p2"), [Ship("a2")]);
+        session.SetFleet(new PlayerId("p3"), [Ship("b", "scout")]);
+        session.SetFleet(new PlayerId("p4"), [Ship("b2", "scout")]);
+        foreach (var player in new[] { "p1", "p2", "p3", "p4" })
+        {
+            session.ConfirmFleet(new PlayerId(player));
+        }
+
+        // спавн p1: (370,1000); едет к (1300,1000): дистанция до p3 (1570,1000) → 270, спад ×0.52
+        session.SetPath(new PlayerId("p1"), new ShipId("a"), [new Waypoint(new ShipPosition(1300, 1000))]);
+        TickSeconds(session, 11);
+
+        // множители перемножаются: спад ×0.52 × уклонение scout ×0.7 = 0.364 → 10 × 0.364 = 3.64 → 4 в тик;
+        // щит 20 гасит 4 в тик, корпус цел (без уклонения было бы 5 в тик и корпус 45, как в тесте спада)
+        var target = session.GetState().Ships.First(s => s.Player == new PlayerId("p3"));
+        Assert.Equal(50, target.Hull);
+    }
+
     private static void TickSeconds(GameSessionService session, int ticks)
     {
         for (var i = 0; i < ticks; i++)
