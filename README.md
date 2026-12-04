@@ -44,8 +44,11 @@ dotnet build         # просто сборка
 | `src/Rts.Domain/ClassRolesInterfaces.cs` + `ClassRolesService.cs` | спец-роли классов (кадр 4b): `ClassRolesConfig` (дефолты не подтверждены), `IClassRolesPolicy`, крючок урона `IShotDamageModifier`/`AggregateShotModifier` | ауры тактом после движения: support лечит +5 hull/с, supply доливает +5 fuel/с; scout получает 0.7× урона (уклонение через модификатор) |
 | `src/Rts.Domain/DamageFalloffPolicy.cs` | P11 — урон от дистанции: `DamageFalloffConfig` (дефолты не подтверждены), `DamageFalloffPolicy` : `IShotDamageModifier` | до `CloseRange` урон полный, линейный спад к полу 0.4 на `WeaponRange`; перемножается с уклонением scout |
 | `src/Rts.Domain/RatingInterfaces.cs` + `EloPolicy.cs` | контракты рейтинговых политик и шахматное Эло FIDE (`EloConfig`, S = 1/0/0.5) | плоская схема по умолчанию; Эло выбирается при создании сессии; rated-ничья при Эло пишется (S = 0.5) |
+| `src/Rts.Config/` | эксперимент (json-rules-config): `RulesConfig.Load/Parse` + `RulesConfigException` | JSON-конфиг ПАРАМЕТРОВ (mode/movement/rating, дефолты домена), I/O — только здесь, домен чист |
 | `tests/Rts.Auth.Tests/` | 21 теста: 2FA 7 + 1 заглушка, регистрация 7, связка входа 6 (`AccountLinkTests`) | проверка 2FA и кадра 0 со связкой |
 | `tests/Rts.Domain.Tests/` | 109 тестов (комнаты 15, полный ход/сессия 16, режим 15, лобби 6, флоты 9, бой 6, спад урона 5, спец-роли 8, concede 6, Эло 12, сборка матча 7, рейтинг 4) | проверка домена |
+| `tests/Rts.Config.Tests/` | 9 тестов: эталон = дефолты, пустой объект = дефолты, неизвестное свойство/тип/значение/файл → `RulesConfigException` | проверка загрузчика конфига (эксперимент) |
+| `docs/rules.example.json` | эталонный JSON-конфиг параметров с текущими дефолтами | образец для своего конфига + тест «эталон = дефолты» |
 
 **Проекты независимы:** `Rts.Auth` знает только свои интерфейсы; `Rts.Domain` — свои.
 Связки появятся на следующем слое (игровой сервис), когда они понадобятся.
@@ -335,3 +338,22 @@ new EloConfig
 2. Регистрация профилей и хранение (кадр 0: RegisterPlayer → PlayerRegistered). — ✅ готово: `PlayerRegistry`.
 3. Метеориты/классы кораблей — после подтверждения чисел владельцем.
 4. Кап флота 100 очков (P6) — как только подтвердят формулу очков за класс.
+
+## 10. Конфиг параметров (эксперимент, ветка experiment/json-rules-config)
+
+Числовые параметры игры (правила режима, движение, рейтинг) можно задавать JSON-файлом — эталон: `docs/rules.example.json` (секции необязательны, отсутствующая секция = дефолты домена). Загрузка — проект `src/Rts.Config`:
+
+```csharp
+var cfg = RulesConfig.Load("docs/rules.example.json"); // или RulesConfig.Parse(json)
+var session = new GameSessionService(
+    room, participants, cfg.Mode,
+    movement: cfg.Movement,
+    ratingPolicy: new EloPolicy(cfg.Rating));
+```
+
+Границы эксперимента:
+- домен остаётся чистым: `Rts.Domain` ничего не знает о JSON и файлах, I/O живёт только в `Rts.Config`;
+- сессия (`GameSessionService`) сама файл не читает — конфиг ей передают снаружи, кто хочет;
+- это ПАРАМЕТРЫ, а не поведение: меняются числа ползунков/движения/рейтинга, механика (тики, захват, Эло-формула) — нет;
+- диапазоны ползунков и валидация значений остаются в домене (`Slider.EnsureValid`), `Rts.Config` только транслирует JSON и заворачивает ошибки в `RulesConfigException` с путём свойства (`movement.mapWidth: должно быть > 0`); неизвестные свойства JSON отклоняются;
+- тесты — `tests/Rts.Config.Tests` (9 штук): эталон = дефолты, пустой объект = дефолты, неизвестное свойство/тип/значение и ошибки файла → `RulesConfigException`.
